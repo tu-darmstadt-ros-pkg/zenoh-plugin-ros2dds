@@ -226,11 +226,16 @@ pub async fn fetch_routes(
 }
 
 /// True when the route JSON lists `node_fullname` among its `local_nodes`.
+/// Nodes are listed by id, `<participant gid><fullname>`, other entries by their plain key.
 pub fn route_serves_node(route: &serde_json::Value, node_fullname: &str) -> bool {
     route
         .get("local_nodes")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().any(|n| n.as_str() == Some(node_fullname)))
+        .map(|a| {
+            a.iter().filter_map(|n| n.as_str()).any(|n| {
+                n == node_fullname || n.find('/').is_some_and(|i| &n[i..] == node_fullname)
+            })
+        })
         .unwrap_or(false)
 }
 
@@ -300,8 +305,26 @@ pub struct Endpoint {
 impl Endpoint {
     /// Spawns `qos_endpoint <args>` on `domain` and waits until its entities exist.
     pub async fn spawn(label: &str, domain: u32, args: &[&str]) -> Endpoint {
+        Self::spawn_node(label, domain, None, args).await
+    }
+
+    /// Like [`Endpoint::spawn`], with the ROS node named `node_name` instead of a per-process name.
+    pub async fn spawn_named(label: &str, domain: u32, node_name: &str, args: &[&str]) -> Endpoint {
+        Self::spawn_node(label, domain, Some(node_name), args).await
+    }
+
+    async fn spawn_node(
+        label: &str,
+        domain: u32,
+        node_name: Option<&str>,
+        args: &[&str],
+    ) -> Endpoint {
         use tokio::io::AsyncBufReadExt;
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_qos_endpoint"))
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_qos_endpoint"));
+        if let Some(node_name) = node_name {
+            command.env("QOS_NODE_NAME", node_name);
+        }
+        let mut child = command
             .args(args)
             .env("ROS_DOMAIN_ID", domain.to_string())
             .env("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
@@ -454,6 +477,11 @@ impl Endpoint {
             .await
             .expect("write endpoint stdin");
         stdin.flush().await.expect("flush endpoint stdin");
+    }
+
+    /// SIGKILL, so DDS peers only see the endpoint leave when its lease expires.
+    pub async fn kill(mut self) {
+        self.child.kill().await.expect("kill qos_endpoint");
     }
 
     /// Closes stdin so the endpoint deletes its entities, SIGKILL after 5 s.

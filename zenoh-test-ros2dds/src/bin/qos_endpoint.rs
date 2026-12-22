@@ -12,6 +12,7 @@
 //!
 //! Prints `READY` once its entities exist, subscribers then print a cumulative `RESULT ...` line every 200 ms.
 //! Runs until stdin closes, which also happens when the test dies, and then deletes its entities so DDS peers see it leave.
+//! The node is named `qos_<role>_<pid>` unless QOS_NODE_NAME is set.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,7 +125,8 @@ fn main() {
     });
 
     let ctx = r2r::Context::create().expect("create ROS context");
-    let node_name = format!("qos_{}_{}", role, std::process::id());
+    let node_name = std::env::var("QOS_NODE_NAME")
+        .unwrap_or_else(|_| format!("qos_{}_{}", role, std::process::id()));
     let mut node = r2r::Node::create(ctx, &node_name, "").expect("create node");
 
     match role {

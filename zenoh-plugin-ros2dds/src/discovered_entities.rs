@@ -837,7 +837,11 @@ mod tests {
         format!("/{ORPHAN_NODE_PREFIX}{participant}")
     }
 
-    // Returns the node fullname that owns the publisher in a DiscoveredMsgPub event.
+    fn node_id(participant: Gid, fullname: &str) -> String {
+        format!("{participant}{fullname}")
+    }
+
+    // Returns the id of the node that owns the publisher in a DiscoveredMsgPub event.
     fn pub_node(event: &ROS2DiscoveryEvent) -> &str {
         match event {
             ROS2DiscoveryEvent::DiscoveredMsgPub(node, _) => node,
@@ -845,7 +849,7 @@ mod tests {
         }
     }
 
-    // Returns the node fullname in an UndiscoveredMsgPub event.
+    // Returns the node id in an UndiscoveredMsgPub event.
     fn unpub_node(event: &ROS2DiscoveryEvent) -> &str {
         match event {
             ROS2DiscoveryEvent::UndiscoveredMsgPub(node, _) => node,
@@ -872,7 +876,10 @@ mod tests {
         // First sweep (grace elapsed) forwards it under the synthetic node.
         let events = entities.forward_orphan_writers(Duration::ZERO);
         assert_eq!(events.len(), 1);
-        assert_eq!(pub_node(&events[0]), orphan_fullname(participant()));
+        assert_eq!(
+            pub_node(&events[0]),
+            node_id(participant(), &orphan_fullname(participant()))
+        );
 
         // Second sweep is idempotent: already owned, so no new event.
         assert!(entities.forward_orphan_writers(Duration::ZERO).is_empty());
@@ -903,7 +910,10 @@ mod tests {
         // Forwarded as orphan first (grace elapsed).
         let events = entities.forward_orphan_writers(Duration::ZERO);
         assert_eq!(events.len(), 1);
-        assert_eq!(pub_node(&events[0]), orphan_fullname(participant()));
+        assert_eq!(
+            pub_node(&events[0]),
+            node_id(participant(), &orphan_fullname(participant()))
+        );
 
         // Later, the real node starts declaring the very same Writer GID.
         let events = entities.update_participant_info(rdi_declaring_writer(
@@ -912,8 +922,11 @@ mod tests {
             participant(),
         ));
         assert_eq!(events.len(), 2, "expected transfer events, got {events:?}");
-        assert_eq!(pub_node(&events[0]), "/real_node");
-        assert_eq!(unpub_node(&events[1]), orphan_fullname(participant()));
+        assert_eq!(pub_node(&events[0]), node_id(participant(), "/real_node"));
+        assert_eq!(
+            unpub_node(&events[1]),
+            node_id(participant(), &orphan_fullname(participant()))
+        );
 
         // Ownership fully moved; the empty orphan node is gone.
         let nodes = entities.nodes_info.get(&participant()).unwrap();
@@ -955,7 +968,7 @@ mod tests {
 
         // Participant 1's writer disappears: only ITS orphan node undiscovers.
         let event = entities.remove_writer(&w1gid).expect("undiscovery event");
-        assert_eq!(unpub_node(&event), orphan_fullname(p1));
+        assert_eq!(unpub_node(&event), node_id(p1, &orphan_fullname(p1)));
 
         // Participant 2's claim is untouched (route keeps a local node).
         let p2_owns = entities
@@ -998,7 +1011,7 @@ mod tests {
         let events =
             entities.update_participant_info(rdi_declaring_writer("joy_node", wgid, participant()));
         assert_eq!(events.len(), 1);
-        assert_eq!(pub_node(&events[0]), "/joy_node");
+        assert_eq!(pub_node(&events[0]), node_id(participant(), "/joy_node"));
 
         // Subsequent sweeps have nothing to claim (writer is declared now).
         assert!(entities
@@ -1019,10 +1032,41 @@ mod tests {
         // The participant dies (lease expiry): its orphan claim undiscovers...
         let events = entities.remove_participant(&participant());
         assert_eq!(events.len(), 1);
-        assert_eq!(unpub_node(&events[0]), orphan_fullname(participant()));
+        assert_eq!(
+            unpub_node(&events[0]),
+            node_id(participant(), &orphan_fullname(participant()))
+        );
 
         // ...and its writers are purged: no ghost re-claim on the next sweep.
         assert!(entities.forward_orphan_writers(Duration::ZERO).is_empty());
         assert!(entities.writers.is_empty(), "writers map must be purged");
+    }
+
+    /// A node respawned in a new process declares its endpoints before the lease of the crashed
+    /// process expires. The crashed process's undiscovery must name a different node, or the
+    /// routes would drop the respawned node they still serve.
+    #[test]
+    fn respawned_node_is_distinct_from_its_crashed_predecessor() {
+        let crashed = Gid::from([1; 16]);
+        let respawned = Gid::from([2; 16]);
+        let mut entities = DiscoveredEntities::default();
+        let w1 = writer_of(crashed, 80, "rt/e_stop");
+        let w2 = writer_of(respawned, 81, "rt/e_stop");
+        let (w1gid, w2gid) = (w1.key, w2.key);
+        entities.add_writer(w1);
+        entities.add_writer(w2);
+        entities.update_participant_info(rdi_declaring_writer("e_stop_manager", w1gid, crashed));
+
+        let events = entities.update_participant_info(rdi_declaring_writer(
+            "e_stop_manager",
+            w2gid,
+            respawned,
+        ));
+        assert_eq!(events.len(), 1);
+        assert_eq!(pub_node(&events[0]), node_id(respawned, "/e_stop_manager"));
+
+        let events = entities.remove_participant(&crashed);
+        assert_eq!(events.len(), 1);
+        assert_eq!(unpub_node(&events[0]), node_id(crashed, "/e_stop_manager"));
     }
 }
