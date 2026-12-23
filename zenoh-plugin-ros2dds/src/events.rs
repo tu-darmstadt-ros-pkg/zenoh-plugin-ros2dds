@@ -19,7 +19,8 @@ use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::node_info::*;
 
-/// A (local) discovery event of a ROS2 interface
+/// A (local) discovery event of a ROS2 interface. The String is the node id
+/// (see [`NodeInfo`]), which tells a respawned node from its crashed predecessor.
 #[derive(Clone, Debug)]
 pub enum ROS2DiscoveryEvent {
     DiscoveredMsgPub(String, MsgPub),
@@ -60,7 +61,7 @@ impl std::fmt::Display for ROS2DiscoveryEvent {
 }
 
 impl ROS2DiscoveryEvent {
-    /// (node fullname, interface kind, interface name) identifying WHAT this
+    /// (node id, interface kind, interface name) identifying WHAT this
     /// event is about, ignoring the discovered/undiscovered direction. A newer
     /// event with the same key supersedes any older one still waiting in the
     /// retry queue (see lib.rs): retrying a stale Discovered after its
